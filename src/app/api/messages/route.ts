@@ -3,8 +3,7 @@ import { db } from "@/db";
 import { messages, users, chatMembers, chats } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { eq, and, asc, inArray } from "drizzle-orm";
-import { getActivePublicChatBan } from "@/lib/moderation";
-import { isGeneralChat } from "@/lib/chats";
+import { getActiveBan } from "@/lib/moderation";
 import { messagePreview, notifyChatMessage } from "@/lib/notifications";
 import { deleteMessagePermanently } from "@/lib/chat-delete";
 
@@ -46,6 +45,7 @@ export async function GET(req: NextRequest) {
         senderId: messages.senderId,
         content: messages.content,
         messageType: messages.messageType,
+        durationSeconds: messages.durationSeconds,
         replyToMessageId: messages.replyToMessageId,
         telegramFileId: messages.telegramFileId,
         fileName: messages.fileName,
@@ -72,6 +72,7 @@ export async function GET(req: NextRequest) {
             senderId: messages.senderId,
             content: messages.content,
             messageType: messages.messageType,
+            durationSeconds: messages.durationSeconds,
             fileName: messages.fileName,
             senderUsername: users.username,
             senderDisplayName: users.displayName,
@@ -124,7 +125,7 @@ export async function POST(req: NextRequest) {
     }
 
     const [chat] = await db
-      .select({ name: chats.name, isGroup: chats.isGroup, isGeneral: chats.isGeneral })
+      .select({ name: chats.name, isGroup: chats.isGroup })
       .from(chats)
       .where(eq(chats.id, chatId));
 
@@ -147,20 +148,19 @@ export async function POST(req: NextRequest) {
       replyToMessageId = target.id;
     }
 
-    // The "public chat ban" is moderation for the open general chat; it must
-    // not silence DMs or private groups, which never relied on it.
-    if (isGeneralChat(chat)) {
-      const activeBan = await getActivePublicChatBan(payload.userId);
-      if (activeBan) {
-        return NextResponse.json(
-          {
-            error: `Отправка в общий чат заблокирована до ${activeBan.bannedUntil.toISOString()}`,
-            bannedUntil: activeBan.bannedUntil.toISOString(),
-            banReason: activeBan.banReason,
-          },
-          { status: 403 },
-        );
-      }
+    // Account-level restriction: a banned user cannot post anywhere until the
+    // ban expires. DMs and groups used to be exempt, but moderation now has no
+    // other tool once the public chat is gone.
+    const activeBan = await getActiveBan(payload.userId);
+    if (activeBan) {
+      return NextResponse.json(
+        {
+          error: `Отправка сообщений заблокирована до ${activeBan.bannedUntil.toISOString()}`,
+          bannedUntil: activeBan.bannedUntil.toISOString(),
+          banReason: activeBan.banReason,
+        },
+        { status: 403 },
+      );
     }
 
     const [msg] = await db

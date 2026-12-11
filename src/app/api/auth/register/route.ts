@@ -4,7 +4,6 @@ import { users } from "@/db/schema";
 import { eq, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { createToken } from "@/lib/auth";
-import { ensureGeneralChatMembership } from "@/lib/chats";
 import {
   CAPTCHA_MIN_AGE_MS,
   clientIpFromHeaders,
@@ -122,11 +121,6 @@ export async function POST(req: NextRequest) {
         })
         .returning();
     });
-
-    // Create the public chat if needed and join this account to it. The helper
-    // checks membership for this exact user — the previous code looked at any
-    // member row of the chat and could insert duplicate memberships.
-    await ensureGeneralChatMembership(user.id);
 
     const token = await createToken(user.id, user.username);
 

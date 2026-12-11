@@ -103,6 +103,40 @@ export async function uploadFileToTelegram(
 }
 
 /**
+ * Uploads a voice note as a Telegram "voice" bubble. Requires OGG/Opus with a
+ * single audio stream — `lib/voice.ts` transcodes the browser recording first;
+ * the caller falls back to `uploadFileToTelegram` when transcoding failed.
+ */
+export async function uploadVoiceToTelegram(
+  fileBuffer: Buffer,
+  fileName: string,
+  durationSeconds: number,
+): Promise<TelegramUploadResult | null> {
+  if (!isTelegramConfigured()) return null;
+
+  const safeName = sanitizeName(fileName, "voice");
+  const formData = new FormData();
+  formData.append("chat_id", CHAT_ID);
+  const duration = Math.max(1, Math.min(3600, Math.round(durationSeconds)));
+  formData.append("duration", String(duration));
+  formData.append(
+    "voice",
+    new Blob([new Uint8Array(fileBuffer)], { type: "audio/ogg" }),
+    safeName,
+  );
+
+  const data = await tgFetch("sendVoice", formData);
+  if (data.ok && data.result?.voice?.file_id) {
+    return {
+      fileId: data.result.voice.file_id,
+      fileSize: data.result.voice.file_size || fileBuffer.length,
+      messageId: typeof data.result.message_id === "number" ? data.result.message_id : null,
+    };
+  }
+  return null;
+}
+
+/**
  * Removes the bot's storage message (and with it the attachment). Only works
  * for files uploaded while the API bot was configured the same way; every
  * failure is tolerated because the PostgreSQL row is the source of truth.

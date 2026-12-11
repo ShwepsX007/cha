@@ -40,10 +40,6 @@ export const chats = pgTable("chats", {
   id: serial("id").primaryKey(),
   name: varchar("name", { length: 100 }),
   isGroup: boolean("is_group").notNull().default(false),
-  // Public chats live in the DB, not in the name: admins can rename them
-  // freely, and membership/“join everything public” is driven by this flag
-  // (drizzle/0012 backfilled it from the historical "Общий чат" name).
-  isGeneral: boolean("is_general").notNull().default(false),
   avatarUrl: text("avatar_url"),
   avatarUpdatedAt: timestamp("avatar_updated_at", { withTimezone: true }),
   createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
@@ -72,6 +68,8 @@ export const messages = pgTable("messages", {
     .notNull(),
   content: text("content"),
   messageType: varchar("message_type", { length: 20 }).notNull().default("text"),
+  // Voice notes only: recorded length in seconds, shown by the player.
+  durationSeconds: integer("duration_seconds"),
   replyToMessageId: integer("reply_to_message_id").references(
     (): AnyPgColumn => messages.id,
     { onDelete: "set null" },

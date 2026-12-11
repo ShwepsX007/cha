@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { desc, eq, ilike, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { chatMembers, chats, users } from "@/db/schema";
+import { chats, users } from "@/db/schema";
 import { requireAdmin, writeAdminAuditLog } from "@/lib/admin";
 import { deleteChatPermanently } from "@/lib/chat-delete";
 import { validateChatName } from "@/lib/chats";
@@ -12,19 +12,12 @@ export const dynamic = "force-dynamic";
 /**
  * Chat management for the admin panel.
  *
- *   GET    /api/admin/chats[?q=]      list with member/message counts, creator,
- *                                     avatar and the general (public) flag
- *   POST   /api/admin/chats           create a chat; isGeneral: true adds every
- *                                     existing user as a member (offline users
- *                                     are auto-joined on their next sync)
+ *   GET    /api/admin/chats[?q=]      list with member/message counts, creator
+ *                                     and avatar
+ *   POST   /api/admin/chats           create a group chat
  *   PATCH  /api/admin/chats           rename and/or remove the avatar
  *   DELETE /api/admin/chats?chatId=N  hard delete (cascades like the user-side
- *                                     endpoint, but also allowed for general
- *                                     chats, which are re-created empty by
- *                                     ensureGeneralChatMembership)
- *
- * The "general chat" role lives in the is_general flag, so renaming never
- * detaches moderation rules or membership sync.
+ *                                     endpoint)
  */
 export async function GET(request: NextRequest) {
   const auth = await requireAdmin();
@@ -46,7 +39,6 @@ export async function GET(request: NextRequest) {
         id: chats.id,
         name: chats.name,
         isGroup: chats.isGroup,
-        isGeneral: chats.isGeneral,
         avatarUrl: chats.avatarUrl,
         avatarUpdatedAt: chats.avatarUpdatedAt,
         createdAt: chats.createdAt,
@@ -59,7 +51,7 @@ export async function GET(request: NextRequest) {
       .from(chats)
       .leftJoin(users, eq(users.id, chats.createdBy))
       .where(where)
-      .orderBy(desc(chats.isGeneral), desc(chats.createdAt))
+      .orderBy(desc(chats.createdAt))
       .limit(200);
 
     const enriched = rows.map((row) => ({
@@ -85,45 +77,28 @@ export async function POST(request: NextRequest) {
   if (!body || typeof body !== "object") {
     return NextResponse.json({ error: "Некорректный запрос" }, { status: 400 });
   }
-  const input = body as { name?: unknown; isGeneral?: unknown };
+  const input = body as { name?: unknown };
   const validated = validateChatName(input.name);
   if (!validated.ok) {
     return NextResponse.json({ error: validated.error }, { status: 400 });
   }
   const name = validated.name;
-  const isGeneral = input.isGeneral === true;
 
   try {
-    const result = await db.transaction(async (tx) => {
-      const [chat] = await tx
-        .insert(chats)
-        .values({ name, isGroup: true, isGeneral, createdBy: auth.admin!.id })
-        .returning();
-
-      // A public chat is by definition for everyone: join every existing
-      // account right away (users registered later join on registration, and
-      // /api/chats re-syncs anyone who missed one while offline).
-      if (isGeneral) {
-        const everyone = await tx.select({ id: users.id }).from(users);
-        if (everyone.length > 0) {
-          await tx
-            .insert(chatMembers)
-            .values(everyone.map((row) => ({ chatId: chat.id, userId: row.id })))
-            .onConflictDoNothing();
-        }
-      }
-      return chat;
-    });
+    const [chat] = await db
+      .insert(chats)
+      .values({ name, isGroup: true, createdBy: auth.admin!.id })
+      .returning();
 
     await writeAdminAuditLog({
       adminId: auth.admin.id,
       action: "chats.create",
       targetType: "chat",
-      targetId: String(result.id),
-      details: { name, isGeneral },
+      targetId: String(chat.id),
+      details: { name },
     });
 
-    return NextResponse.json({ chat: result });
+    return NextResponse.json({ chat });
   } catch (error) {
     console.error("Admin chat create error:", error);
     return NextResponse.json({ error: "Не удалось создать чат" }, { status: 500 });
@@ -213,7 +188,7 @@ export async function DELETE(request: NextRequest) {
 
   try {
     const [chat] = await db
-      .select({ id: chats.id, name: chats.name, isGroup: chats.isGroup, isGeneral: chats.isGeneral })
+      .select({ id: chats.id, name: chats.name, isGroup: chats.isGroup })
       .from(chats)
       .where(eq(chats.id, chatId));
     if (!chat) return NextResponse.json({ error: "Чат не найден" }, { status: 404 });
@@ -229,7 +204,6 @@ export async function DELETE(request: NextRequest) {
       details: {
         name: chat.name,
         isGroup: chat.isGroup,
-        isGeneral: chat.isGeneral,
         deletedMessages: result.deletedMessages,
         telegramAttachmentsRemoved: result.telegramRemoved,
       },

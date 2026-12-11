@@ -10,6 +10,7 @@
     "admin-bot": "tsx scripts/admin-bot.ts",
     "db:setup": "node scripts/db-setup.mjs",
     "db:check": "node scripts/db-setup.mjs --check",
+    "chat:remove-public": "node scripts/remove-public-chat.mjs",
     "verify": "npm run typecheck && npm run lint && npm run db:check",
     "smoke": "node scripts/smoke-test.mjs",
     "deploy": "bash scripts/deploy.sh"

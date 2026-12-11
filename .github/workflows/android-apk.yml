@@ -1,0 +1,118 @@
+name: Android APK (TWA)
+
+# Builds chata.apk (a Trusted Web Activity shell around https://chatan.fun)
+# and publishes it as a GitHub Release asset, so the site's "Скачать приложение"
+# link always resolves to the newest build:
+#   https://github.com/ShwepsX007/cha/releases/latest/download/chata.apk
+#
+# Required repository secrets for a stable signing key (recommended):
+#   ANDROID_KEYSTORE_BASE64    base64 of android.keystore
+#   ANDROID_KEYSTORE_PASSWORD  keystore password
+#   ANDROID_KEY_PASSWORD       key password
+# Without them the workflow generates a throwaway key: the APK still installs,
+# but every build has a different signature, so updates require reinstalling.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "public/manifest.json"
+      - "public/chata-icon-*.png"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Bubblewrap
+        run: npm install -g @bubblewrap/cli
+
+      - name: Point Bubblewrap at the preinstalled JDK and Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          echo "JAVA_HOME=$JAVA_HOME"
+          echo "ANDROID SDK=$SDK"
+          if [ -z "$SDK" ]; then
+            echo "::error::Android SDK path is empty — setup-android did not export ANDROID_SDK_ROOT/ANDROID_HOME."
+            exit 1
+          fi
+          bubblewrap updateConfig --jdkPath "$JAVA_HOME" --androidSdkPath "$SDK"
+          bubblewrap doctor || echo "::warning::bubblewrap doctor reported an issue; continuing."
+
+      - name: Restore or generate the signing key
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "Using the keystore from repository secrets."
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > android.keystore
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set — generating a throwaway signing key."
+            keytool -genkeypair -v \
+              -keystore android.keystore \
+              -alias android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "${KEYSTORE_PASSWORD:-chata-build}" \
+              -keypass "${KEYSTORE_PASSWORD:-chata-build}" \
+              -dname "CN=Secret Chat, OU=Android, O=Chata, L=Moscow, C=RU"
+          fi
+
+      - name: Build the APK
+        working-directory: android
+        env:
+          BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'chata-build' }}
+          BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'chata-build' }}
+        run: |
+          set -euo pipefail
+          # `update` generates the Gradle project from twa-manifest.json; it is
+          # idempotent and non-interactive once updateConfig has run.
+          bubblewrap update --skipVersionUpgrade
+          # --skipPwaValidation: the runner cannot reliably reach the site.
+          bubblewrap build --skipPwaValidation
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          ls -la android
+          cp android/app-release-signed.apk chata.apk
+          # Fingerprint of the signing certificate, needed for
+          # public/.well-known/assetlinks.json (removes the browser address bar).
+          keytool -list -printcert -jarfile chata.apk | grep -i "SHA256:" || true
+
+      - name: Upload the APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chata-apk
+          path: chata.apk
+          retention-days: 30
+
+      - name: Publish a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ github.run_number }}
+          name: Chata Android v${{ github.run_number }}
+          body: |
+            Автоматическая сборка Android-приложения (TWA поверх https://chatan.fun).
+            Установите APK на телефон и войдите тем же аккаунтом.
+          files: chata.apk
+          make_latest: true

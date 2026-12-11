@@ -73,7 +73,7 @@ export default function AuthScreen({ onAuth }: { onAuth: (user: User) => void })
             </svg>
           </div>
           <h1 className="text-2xl font-bold text-white">Chata</h1>
-          <p className="text-gray-500 mt-1">Мессенджер: общий чат, личные чаты и группы</p>
+          <p className="text-gray-500 mt-1">Мессенджер: личные чаты и группы</p>
         </div>
 
         {/* Form */}
@@ -178,6 +178,22 @@ export default function AuthScreen({ onAuth }: { onAuth: (user: User) => void })
             </button>
           </div>
         </div>
+
+        {/* Android app (Trusted Web Activity wrapper around this site) */}
+        <a
+          href="https://github.com/ShwepsX007/cha/releases/latest/download/chata.apk"
+          className="mt-6 flex items-center justify-center gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-5 py-4 text-sm font-semibold text-emerald-200 transition hover:border-emerald-400/50 hover:bg-emerald-500/15"
+          rel="noopener noreferrer"
+        >
+          <svg className="h-6 w-6" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M17.6 9.48l1.84-3.18a.4.4 0 00-.15-.55.4.4 0 00-.54.15l-1.86 3.21a11.3 11.3 0 00-9.78 0L5.25 5.9a.4.4 0 00-.54-.15.4.4 0 00-.15.55L6.4 9.48A10.8 10.8 0 000 19h24a10.8 10.8 0 00-6.4-9.52zM7 15.25a1.1 1.1 0 111.1-1.1A1.1 1.1 0 017 15.25zm10 0a1.1 1.1 0 111.1-1.1 1.1 1.1 0 01-1.1 1.1z" />
+          </svg>
+          Скачать приложение для Android (APK)
+        </a>
+        <p className="mt-2 text-center text-[11px] leading-relaxed text-gray-600">
+          Приложение открывает этот же чат и поддерживает push-уведомления.
+          Если ссылка ещё не работает — сборка APK запускается в GitHub Actions.
+        </p>
       </div>
     </div>
   );

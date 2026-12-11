@@ -24,6 +24,7 @@ function getLastMessagePreview(msg: Chat["lastMessage"]) {
   if (msg.messageType === "text") return msg.content || "";
   if (msg.messageType === "image") return "📷 Фото";
   if (msg.messageType === "video") return "🎬 Видео";
+  if (msg.messageType === "voice") return "🎤 Голосовое сообщение";
   return `📎 ${msg.fileName || "Файл"}`;
 }
 
@@ -160,8 +161,7 @@ export default function ChatSidebar({
         ) : (
           filteredChats.map((chat) => {
             const otherMember = chat.members.find((m) => m.id !== user.id);
-            const canDelete = !chat.isGeneralChat
-              && (chat.createdBy === user.id || user.role === "admin");
+            const canDelete = chat.createdBy === user.id || user.role === "admin";
             return (
               <div
                 key={chat.id}

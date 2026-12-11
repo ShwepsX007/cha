@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Bot } from "grammy";
 import { db } from "../src/db";
-import { users, adminAuditLogs, chats, chatMembers } from "../src/db/schema";
-import { and, eq, sql } from "drizzle-orm";
+import { users, adminAuditLogs } from "../src/db/schema";
+import { eq, sql } from "drizzle-orm";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim();
 const OWNER_ID = Number(process.env.BOT_OWNER_TELEGRAM_ID?.trim() || "");
@@ -93,15 +93,6 @@ async function createOrRotateAdmin(): Promise<{ username: string; password: stri
       return { username: ADMIN_USERNAME, password, isNewUser: false };
     }
 
-    // Look up the public chat by its flag, not by name: admins can rename it
-    // in the panel. If it does not exist yet, the first app sync (GET
-    // /api/chats) creates it and joins every member anyway.
-    const [generalChat] = await tx
-      .select({ id: chats.id })
-      .from(chats)
-      .where(eq(chats.isGeneral, true))
-      .limit(1);
-
     const [user] = await tx
       .insert(users)
       .values({
@@ -111,17 +102,6 @@ async function createOrRotateAdmin(): Promise<{ username: string; password: stri
         role: "admin",
       })
       .returning({ id: users.id });
-
-    if (generalChat?.id) {
-      const [existingMember] = await tx
-        .select({ id: chatMembers.id })
-        .from(chatMembers)
-        .where(and(eq(chatMembers.chatId, generalChat.id), eq(chatMembers.userId, user.id)))
-        .limit(1);
-      if (!existingMember) {
-        await tx.insert(chatMembers).values({ chatId: generalChat.id, userId: user.id });
-      }
-    }
 
     await tx.insert(adminAuditLogs).values({
       adminId: user.id,

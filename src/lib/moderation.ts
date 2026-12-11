@@ -2,7 +2,12 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 
-export async function getActivePublicChatBan(userId: number) {
+/**
+ * Account-level restriction: while a ban is active the user cannot send
+ * messages, voice notes or attachments anywhere. Admins can still read nothing
+ * of what was sent before — the ban only blocks new writes.
+ */
+export async function getActiveBan(userId: number) {
   const [user] = await db
     .select({ bannedUntil: users.bannedUntil, banReason: users.banReason })
     .from(users)

@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { chatMembers, chats, users } from "@/db/schema";
 import { getCurrentUser } from "@/lib/auth";
-import { chatDeleteGuard, deleteChatPermanently } from "@/lib/chat-delete";
+import { deleteChatPermanently } from "@/lib/chat-delete";
 import { resolveChatEditAccess } from "@/lib/chat-manage";
 import { validateChatName } from "@/lib/chats";
 
@@ -58,8 +58,6 @@ export async function PATCH(
  * Delete a chat the caller created: group or direct. Everything it contains
  * (members, messages, receipts, Telegram attachments) goes with it — this is
  * a hard delete for all participants, matching "remove the group I made".
- * The public general chat cannot be deleted here (it is recreated for members
- * by design); admins can still remove it from the panel.
  */
 export async function DELETE(
   req: NextRequest,
@@ -81,7 +79,6 @@ export async function DELETE(
         id: chats.id,
         name: chats.name,
         isGroup: chats.isGroup,
-        isGeneral: chats.isGeneral,
         createdBy: chats.createdBy,
       })
       .from(chats)
@@ -98,8 +95,6 @@ export async function DELETE(
       if (chat.createdBy !== payload.userId) {
         return NextResponse.json({ error: "Удалить чат может только его создатель" }, { status: 403 });
       }
-      const guard = chatDeleteGuard(chat);
-      if (guard) return NextResponse.json({ error: guard }, { status: 403 });
     }
 
     // Membership check is skipped for admins: they moderate chats they are not

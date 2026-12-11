@@ -231,9 +231,16 @@ async function main() {
         (bChats.body?.chats || []).every((chat) => chat.id !== dmId));
     }
 
-    const chats = await json("/api/chats", {}, regA.cookie);
-    const general = chats.body?.chats?.find((chat) => chat.isGeneralChat);
-    check("user A is a member of the public chat", Boolean(general), JSON.stringify(chats.body).slice(0, 200));
+    // The product has no public chat anymore: every check below runs inside a
+    // group created by user A, with user B as the second member.
+    const smokeChat = await json("/api/chats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isGroup: true, memberUserIds: [regB.body?.user?.id], name: "Smoke chat" }),
+    }, regA.cookie);
+    const general = smokeChat.body?.chat;
+    check("group chat is available for message tests", Boolean(general?.id),
+      `HTTP ${smokeChat.response.status} ${JSON.stringify(smokeChat.body).slice(0, 200)}`);
 
     if (general) {
       console.log("\nGroup rename and avatar permissions");
@@ -273,14 +280,6 @@ async function main() {
         const cleanupGroup = await json(`/api/chats/${groupId}`, { method: "DELETE" }, regA.cookie);
         check("test group deleted (cleanup)", cleanupGroup.response.ok, `HTTP ${cleanupGroup.response.status}`);
       }
-
-      const publicRename = await json(`/api/chats/${general.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Теперь мой чат" }),
-      }, regA.cookie);
-      check("public chat refuses renames by non-admins", publicRename.response.status === 403,
-        `HTTP ${publicRename.response.status}`);
     }
 
     if (general) {
@@ -360,6 +359,9 @@ async function main() {
           `HTTP ${fetched.status} after ${uploadedBody.avatarUrl}`,
         );
       }
+
+      const cleanupSmokeChat = await json(`/api/chats/${general.id}`, { method: "DELETE" }, regA.cookie);
+      check("smoke chat deleted (cleanup)", cleanupSmokeChat.response.ok, `HTTP ${cleanupSmokeChat.response.status}`);
     }
   }
 

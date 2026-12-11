@@ -1,7 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { chats, messages } from "@/db/schema";
-import { isGeneralChat } from "@/lib/chats";
 import { deleteTelegramMessage } from "@/lib/telegram";
 
 /** Hard cap on Telegram-side cleanup per request: the bot API must not turn
@@ -40,23 +39,9 @@ export async function deleteMessagePermanently(messageId: number): Promise<boole
 }
 
 /**
- * Gate for user-initiated chat deletion: public (general) chats belong to the
- * project and survive renames via the is_general flag, so regular members —
- * even the creator — cannot delete one; admins act through the admin panel.
- */
-export function chatDeleteGuard(chat: { isGeneral?: boolean | null } | null): string | null {
-  if (!chat) return "Чат не найден";
-  if (isGeneralChat(chat)) {
-    return "Публичный чат может удалить только администратор (из панели управления)";
-  }
-  return null;
-}
-
-/**
  * Delete a whole chat for everybody. Members, messages, receipts and read
  * state cascade in PostgreSQL (chat_members/chat_id and messages/chat_id are
  * ON DELETE CASCADE); Telegram attachments are removed best-effort first.
- * The general chat is refused via chatDeleteGuard by the caller.
  */
 export async function deleteChatPermanently(chatId: number): Promise<{ deletedMessages: number; telegramRemoved: number } | null> {
   const [chat] = await db.select({ id: chats.id }).from(chats).where(eq(chats.id, chatId));

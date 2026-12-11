@@ -16,18 +16,10 @@ type AdminUser = {
   lastSeen: string | null;
 };
 
-type AdminChat = {
-  id: number;
-  name: string | null;
-  isGroup: boolean;
-  createdAt: string;
-};
-
 type AdminChatRow = {
   id: number;
   name: string | null;
   isGroup: boolean;
-  isGeneral: boolean;
   avatarUrl: string | null;
   avatarUpdatedAt: string | null;
   createdAt: string;
@@ -38,17 +30,14 @@ type AdminChatRow = {
   messageCount: number;
 };
 
-type AdminMessage = {
+type ModerationChatRow = {
   id: number;
-  chatId: number;
-  chatName: string | null;
-  senderId: number;
-  senderUsername: string;
-  senderDisplayName: string;
-  content: string | null;
-  messageType: string;
-  fileName: string | null;
+  name: string | null;
+  isGroup: boolean;
   createdAt: string;
+  memberCount: number;
+  messageCount: number;
+  lastMessageAt: string | null;
 };
 
 type AuditEntry = {
@@ -110,7 +99,6 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
   const [banDurations, setBanDurations] = useState<Record<number, string>>({});
   const [banReasons, setBanReasons] = useState<Record<number, string>>({});
 
-  const [chats, setChats] = useState<AdminChat[]>([]);
   const [adminChatRows, setAdminChatRows] = useState<AdminChatRow[]>([]);
   const [adminChatQuery, setAdminChatQuery] = useState("");
   const [adminChatLoading, setAdminChatLoading] = useState(false);
@@ -120,10 +108,9 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
   const [newChatName, setNewChatName] = useState("");
   const [newChatFile, setNewChatFile] = useState<File | null>(null);
   const [creatingChat, setCreatingChat] = useState(false);
-  const [messages, setMessages] = useState<AdminMessage[]>([]);
+  const [moderationChats, setModerationChats] = useState<ModerationChatRow[]>([]);
   const [selectedChat, setSelectedChat] = useState("");
   const [selectedSender, setSelectedSender] = useState("");
-  const [selectedMessages, setSelectedMessages] = useState<number[]>([]);
   const [moderationLoading, setModerationLoading] = useState(false);
 
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
@@ -160,16 +147,11 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
     const loadModeration = async () => {
       setModerationLoading(true);
       try {
-        const params = new URLSearchParams();
-        if (selectedChat) params.set("chatId", selectedChat);
-        if (selectedSender) params.set("senderId", selectedSender);
-        const response = await fetch(`/api/admin/moderation${params.size ? `?${params}` : ""}`, { cache: "no-store" });
+        const response = await fetch("/api/admin/moderation", { cache: "no-store" });
         const data = await readJson(response);
         if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Не удалось загрузить модерацию");
         if (!cancelled) {
-          setChats(Array.isArray(data.chats) ? data.chats as AdminChat[] : []);
-          setMessages(Array.isArray(data.messages) ? data.messages as AdminMessage[] : []);
-          setSelectedMessages([]);
+          setModerationChats(Array.isArray(data.chats) ? data.chats as ModerationChatRow[] : []);
         }
       } catch (loadError) {
         if (!cancelled) setError(loadError instanceof Error ? loadError.message : "Не удалось загрузить модерацию");
@@ -179,7 +161,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
     };
     void loadModeration();
     return () => { cancelled = true; };
-  }, [tab, selectedChat, selectedSender]);
+  }, [tab]);
 
   const refreshAdminChats = async () => {
     const params = new URLSearchParams();
@@ -280,7 +262,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
     }
   };
 
-  const createGeneralChat = async () => {
+  const createChat = async () => {
     const name = newChatName.trim();
     if (!name || creatingChat) return;
     clearFeedback();
@@ -289,7 +271,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
       const response = await fetch("/api/admin/chats", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, isGeneral: true }),
+        body: JSON.stringify({ name }),
       });
       const data = await readJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Не удалось создать чат");
@@ -307,7 +289,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
       setNotice(
         avatarFailed
           ? `Чат «${name}» создан, но аватарку загрузить не удалось — повторите кнопкой «Аватарка» в его строке.`
-          : `Общий чат «${name}» создан — все текущие участники уже добавлены.`,
+          : `Чат «${name}» создан.`,
       );
       setNewChatName("");
       setNewChatFile(null);
@@ -321,8 +303,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
 
   const deleteAdminChat = async (chat: AdminChatRow) => {
     const label = chat.name || `Чат #${chat.id}`;
-    const warning = chat.isGeneral ? " Это публичный общий чат: он будет пересоздан при следующей синхронизации, но вся история исчезнет." : "";
-    if (!window.confirm(`Удалить «${label}» со всеми участниками (${chat.memberCount}) и сообщениями (${chat.messageCount})?${warning}`)) return;
+    if (!window.confirm(`Удалить «${label}» со всеми участниками (${chat.memberCount}) и сообщениями (${chat.messageCount})?`)) return;
     clearFeedback();
     setAdminChatBusy(chat.id);
     try {
@@ -443,14 +424,10 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
   };
 
   const loadModerationAgain = async () => {
-    const params = new URLSearchParams();
-    if (selectedChat) params.set("chatId", selectedChat);
-    if (selectedSender) params.set("senderId", selectedSender);
-    const response = await fetch(`/api/admin/moderation${params.size ? `?${params}` : ""}`, { cache: "no-store" });
+    const response = await fetch("/api/admin/moderation", { cache: "no-store" });
     const data = await readJson(response);
-    if (response.ok) {
-      setMessages(Array.isArray(data.messages) ? data.messages as AdminMessage[] : []);
-      setSelectedMessages([]);
+    if (response.ok && Array.isArray(data.chats)) {
+      setModerationChats(data.chats as ModerationChatRow[]);
     }
   };
 
@@ -618,7 +595,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
                         disabled={busy || user.id === admin.id}
                         onClick={() => void runUserAction(user.id, "ban", { duration: banDurations[user.id] || "1h", reason: banReasons[user.id] ?? user.banReason ?? "" })}
                         className="rounded-lg bg-red-500/15 px-4 py-2.5 text-xs font-semibold text-red-200 transition hover:bg-red-500/25 disabled:opacity-40"
-                        title={user.id === admin.id ? "Нельзя забанить себя" : "Запретить отправку в общий чат"}
+                        title={user.id === admin.id ? "Нельзя забанить себя" : "Запретить отправку сообщений"}
                       >{banActive ? "Изменить бан" : "Забанить"}</button>
                       {user.bannedUntil && (
                         <button type="button" disabled={busy} onClick={() => void runUserAction(user.id, "unban")} className="rounded-lg border border-emerald-500/30 px-4 py-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/10 disabled:opacity-50">
@@ -642,36 +619,60 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
         {tab === "moderation" && (
           <section className="space-y-4">
             <div className="rounded-2xl border border-amber-500/20 bg-amber-500/5 p-4 text-xs leading-relaxed text-amber-100/80">
-              Модерация работает с записями PostgreSQL: все чаты (общие, личные и группы) хранятся здесь же. Telegram-файлы вложений хранятся отдельно.
+              Приватность: администратор не может читать сообщения и вложения пользователей — здесь только счётчики.
+              Управление доступно без просмотра: очистить чат целиком или удалить все сообщения конкретного автора.
             </div>
+
             <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-dark-600 bg-dark-800 p-4">
               <label className="min-w-52 flex-1 text-xs text-gray-400">
-                Чат
-                <select value={selectedChat} onChange={(event) => setSelectedChat(event.target.value)} className="mt-1.5 w-full rounded-lg border border-dark-500 bg-dark-900 px-3 py-2.5 text-sm text-gray-200">
-                  <option value="">Все чаты</option>
-                  {chats.map((chat) => <option key={chat.id} value={chat.id}>{chat.name || `Чат #${chat.id}`}</option>)}
+                Чат для очистки
+                <select
+                  value={selectedChat}
+                  onChange={(event) => setSelectedChat(event.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-dark-500 bg-dark-900 px-3 py-2.5 text-sm text-gray-200"
+                >
+                  <option value="">Выберите чат</option>
+                  {moderationChats.map((chat) => (
+                    <option key={chat.id} value={chat.id}>
+                      {chat.name || `Чат #${chat.id}`} · {chat.messageCount} сообщ.
+                    </option>
+                  ))}
                 </select>
-              </label>
-              <label className="w-48 text-xs text-gray-400">
-                ID автора
-                <input value={selectedSender} onChange={(event) => setSelectedSender(event.target.value.replace(/\D/g, ""))} placeholder="Все авторы" inputMode="numeric" className="mt-1.5 w-full rounded-lg border border-dark-500 bg-dark-900 px-3 py-2.5 text-sm text-gray-200" />
               </label>
               <button
                 type="button"
                 disabled={busy || !selectedChat}
                 onClick={() => {
-                  const chat = chats.find((item) => item.id === Number(selectedChat));
-                  if (chat && window.confirm(`Удалить все сообщения из «${chat.name || `чата #${chat.id}`}»?`)) {
+                  const chat = moderationChats.find((item) => item.id === Number(selectedChat));
+                  if (chat && window.confirm(`Удалить все сообщения (${chat.messageCount}) из «${chat.name || `чата #${chat.id}`}»? Сам чат останется.`)) {
                     void moderationAction("clear_chat", { chatId: chat.id });
                   }
                 }}
                 className="rounded-lg border border-red-500/30 px-4 py-2.5 text-xs font-semibold text-red-200 hover:bg-red-500/10 disabled:opacity-40"
-              >Очистить выбранный чат</button>
+              >Очистить чат</button>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-dark-600 bg-dark-800 p-4">
+              <label className="min-w-52 flex-1 text-xs text-gray-400">
+                Автор сообщений
+                <select
+                  value={selectedSender}
+                  onChange={(event) => setSelectedSender(event.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-dark-500 bg-dark-900 px-3 py-2.5 text-sm text-gray-200"
+                >
+                  <option value="">Выберите пользователя</option>
+                  {users.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.displayName} · @{user.username}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
                 disabled={busy || !selectedSender}
                 onClick={() => {
-                  if (window.confirm(`Удалить все сообщения PostgreSQL пользователя ID ${selectedSender}?`)) {
+                  if (window.confirm(`Удалить все сообщения пользователя ID ${selectedSender} во всех чатах?`)) {
                     void moderationAction("delete_user_messages", { senderId: Number(selectedSender) });
                   }
                 }}
@@ -679,44 +680,35 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
               >Удалить сообщения автора</button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-gray-500">Показаны последние 200 записей. Удалено отмеченных: выборочные сообщения удаляются только из PostgreSQL.</p>
-              <button
-                type="button"
-                disabled={busy || selectedMessages.length === 0}
-                onClick={() => {
-                  if (window.confirm(`Удалить ${selectedMessages.length} выбранных записей?`)) {
-                    void moderationAction("delete_messages", { messageIds: selectedMessages });
-                  }
-                }}
-                className="rounded-lg bg-red-500/15 px-4 py-2.5 text-xs font-semibold text-red-200 hover:bg-red-500/25 disabled:opacity-40"
-              >Удалить выбранные ({selectedMessages.length})</button>
-            </div>
-
-            {moderationLoading ? <p className="py-8 text-center text-sm text-gray-500">Загрузка сообщений…</p> : messages.length === 0 ? (
-              <div className="rounded-2xl border border-dark-600 bg-dark-800 p-8 text-center text-sm text-gray-500">Сообщений PostgreSQL не найдено.</div>
+            {moderationLoading ? (
+              <p className="py-8 text-center text-sm text-gray-500">Загрузка статистики…</p>
+            ) : moderationChats.length === 0 ? (
+              <div className="rounded-2xl border border-dark-600 bg-dark-800 p-8 text-center text-sm text-gray-500">Чатов пока нет.</div>
             ) : (
-              <div className="space-y-2">
-                {messages.map((message) => (
-                  <label key={message.id} className="flex cursor-pointer items-start gap-3 rounded-xl border border-dark-600 bg-dark-800 p-3 transition hover:border-dark-500">
-                    <input
-                      type="checkbox"
-                      checked={selectedMessages.includes(message.id)}
-                      onChange={(event) => setSelectedMessages((state) => event.target.checked ? [...state, message.id] : state.filter((id) => id !== message.id))}
-                      className="mt-1 accent-purple-500"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                        <span className="font-semibold text-purple-200">{message.senderDisplayName} · @{message.senderUsername}</span>
-                        <span className="text-gray-600">ID {message.senderId}</span>
-                        <span className="text-gray-500">{message.chatName || `Чат #${message.chatId}`}</span>
-                        <time className="text-gray-600">{dateLabel(message.createdAt)}</time>
-                      </div>
-                      <p className="mt-1 break-words text-sm text-gray-200">{message.content || message.fileName || `[${message.messageType}]`}</p>
-                      {message.fileName && <p className="mt-1 text-xs text-gray-500">Вложение: {message.fileName}</p>}
-                    </div>
-                  </label>
-                ))}
+              <div className="overflow-x-auto rounded-2xl border border-dark-600 bg-dark-800">
+                <table className="min-w-full text-left text-xs">
+                  <thead className="border-b border-dark-600 text-gray-500">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Чат</th>
+                      <th className="px-4 py-3 font-medium">Участники</th>
+                      <th className="px-4 py-3 font-medium">Сообщения</th>
+                      <th className="px-4 py-3 font-medium">Последнее</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {moderationChats.map((chat) => (
+                      <tr key={chat.id} className="border-b border-dark-700/60 last:border-0">
+                        <td className="px-4 py-3 text-gray-200">
+                          {chat.name || `Чат #${chat.id}`}
+                          <span className="ml-2 text-gray-600">{chat.isGroup ? "группа" : "личный"}</span>
+                        </td>
+                        <td className="px-4 py-3 text-gray-400">{chat.memberCount}</td>
+                        <td className="px-4 py-3 text-gray-400">{chat.messageCount}</td>
+                        <td className="px-4 py-3 text-gray-500">{dateLabel(chat.lastMessageAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </section>
@@ -725,16 +717,16 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
         {tab === "chats" && (
           <section className="space-y-4">
             <div className="rounded-2xl border border-purple-500/25 bg-purple-500/5 p-4 sm:p-5">
-              <h2 className="text-sm font-semibold">Создать общий чат</h2>
+              <h2 className="text-sm font-semibold">Создать чат</h2>
               <p className="mt-1 text-xs text-gray-400">
-                Новый публичный чат для всех: текущие участники добавятся сразу, остальные — при первой синхронизации.
+                Новая группа от имени администратора. Участников можно добавить позже из самого чата.
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <input
                   value={newChatName}
                   onChange={(event) => setNewChatName(event.target.value)}
                   maxLength={100}
-                  placeholder="Название (например: Общий чат · Оффтоп)"
+                  placeholder="Название чата"
                   className="w-64 min-w-0 flex-1 rounded-xl border border-dark-500 bg-dark-900 px-4 py-2.5 text-sm outline-none focus:border-purple-500"
                 />
                 <label className="cursor-pointer rounded-lg border border-dark-500 bg-dark-900 px-3 py-2.5 text-xs text-gray-300 transition hover:border-purple-500">
@@ -749,9 +741,9 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
                 <button
                   type="button"
                   disabled={creatingChat || !newChatName.trim()}
-                  onClick={() => void createGeneralChat()}
+                  onClick={() => void createChat()}
                   className="rounded-xl bg-purple-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-purple-600 disabled:opacity-40"
-                >{creatingChat ? "Создаём…" : "Создать общий чат"}</button>
+                >{creatingChat ? "Создаём…" : "Создать чат"}</button>
               </div>
             </div>
 
@@ -765,7 +757,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
                 className="w-full rounded-xl border border-dark-500 bg-dark-900 px-4 py-3 text-sm outline-none transition focus:border-purple-500 sm:max-w-xl"
               />
               <p className="mt-2 text-xs text-gray-500">
-                Удаление чата необратимо: участники, сообщения, receipts и Telegram-вложения удаляются каскадом. Общий чат лучше очищать, а не удалять — он пересоздаётся автоматически. Переименование безопасно: публичный статус закреплён флагом, а не названием.
+                Удаление чата необратимо: участники, сообщения, receipts и Telegram-вложения удаляются каскадом. Переименование безопасно и не влияет на участников.
               </p>
             </div>
 
@@ -778,7 +770,7 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
                 {adminChatRows.map((chat) => (
                   <article key={chat.id} className="rounded-2xl border border-dark-600 bg-dark-800 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
-                      <Avatar src={chat.avatarUrl} name={chat.name || `Чат #${chat.id}`} color={chat.isGeneral ? "#0984E3" : "#6C5CE7"} size={40} cacheKey={chat.avatarUpdatedAt} />
+                      <Avatar src={chat.avatarUrl} name={chat.name || `Чат #${chat.id}`} color="#6C5CE7" size={40} cacheKey={chat.avatarUpdatedAt} />
                       <div className="min-w-0">
                         {editingChatId === chat.id ? (
                           <div className="flex flex-wrap items-center gap-2">
@@ -800,8 +792,8 @@ export default function AdminDashboard({ admin }: { admin: { id: number; usernam
                         ) : (
                           <div className="flex flex-wrap items-center gap-2">
                             <h2 className="truncate font-semibold">{chat.name || `Чат #${chat.id}`}</h2>
-                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${chat.isGeneral ? "bg-sky-500/20 text-sky-200" : chat.isGroup ? "bg-purple-500/20 text-purple-200" : "bg-dark-600 text-gray-400"}`}>
-                              {chat.isGeneral ? "Общий чат" : chat.isGroup ? "Группа" : "Личный"}
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${chat.isGroup ? "bg-purple-500/20 text-purple-200" : "bg-dark-600 text-gray-400"}`}>
+                              {chat.isGroup ? "Группа" : "Личный"}
                             </span>
                           </div>
                         )}

@@ -125,5 +125,6 @@ export function messagePreview(kind: string, content: string | null, fileName: s
   if (kind === "text") return content?.trim() || "";
   if (kind === "image") return `📷 ${fileName || "Фото"}`;
   if (kind === "video") return `🎬 ${fileName || "Видео"}`;
+  if (kind === "voice") return "🎤 Голосовое сообщение";
   return `📎 ${fileName || "Файл"}`;
 }

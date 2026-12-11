@@ -3,7 +3,6 @@ import { eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { adminAuditLogs, chats, messages, pushSubscriptions, users } from "@/db/schema";
 import { requireAdmin, writeAdminAuditLog } from "@/lib/admin";
-import { ensureGeneralChatMembership } from "@/lib/chats";
 
 export const dynamic = "force-dynamic";
 
@@ -82,10 +81,6 @@ export async function POST(request: NextRequest) {
           deletedMessages: Number(oldMessageCount?.count || 0),
         };
       });
-
-      // Recreate the general chat for the surviving admin immediately so the
-      // app never boots into an empty sidebar after a wipe.
-      await ensureGeneralChatMembership(auth.admin.id);
 
       return NextResponse.json({ success: true, ...summary });
     } catch {

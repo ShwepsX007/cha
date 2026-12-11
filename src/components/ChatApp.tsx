@@ -38,6 +38,7 @@ export interface ChatMessage {
   senderId: number | string;
   content: string | null;
   messageType: string;
+  durationSeconds?: number | null;
   telegramFileId: string | null;
   fileName: string | null;
   fileSize: number | null;
@@ -58,7 +59,6 @@ export interface Chat {
   id: number;
   name: string;
   isGroup: boolean;
-  isGeneralChat: boolean;
   createdBy: number | null;
   avatarUrl?: string | null;
   avatarUpdatedAt?: string | null;

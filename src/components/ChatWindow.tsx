@@ -27,25 +27,22 @@ function formatFileSize(bytes: number | null) {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
-function formatBanRemaining(milliseconds: number): string {
-  if (milliseconds > 50 * 365 * 24 * 60 * 60 * 1000) return "длительный срок";
-  const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
-  const days = Math.floor(totalSeconds / 86_400);
-  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return `${days} д ${hours} ч`;
-  if (hours > 0) return `${hours} ч ${minutes} мин`;
-  if (minutes > 0) return `${minutes} мин ${seconds} сек`;
-  return `${seconds} сек`;
-}
+const MAX_VOICE_SECONDS = 300;
 
 function getReplyPreviewText(message: ChatMessage["replyTo"]): string {
   if (!message) return "Сообщение";
   if (message.messageType === "image") return `📷 ${message.fileName || "Фото"}`;
   if (message.messageType === "video") return `🎬 ${message.fileName || "Видео"}`;
+  if (message.messageType === "voice") return "🎤 Голосовое сообщение";
   if (message.messageType !== "text") return `📎 ${message.fileName || message.content || "Файл"}`;
   return message.content?.trim() || "Сообщение";
+}
+
+function formatVoiceDuration(seconds?: number | null): string {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 function escapeRegExp(value: string): string {
@@ -93,6 +90,35 @@ function MessageBubble({
   const renderFileContent = () => {
     const hasFile = Boolean(msg.telegramFileId);
     const fileUrl = `/api/file/${msg.id}`;
+
+    if (msg.messageType === "voice") {
+      return (
+        <div className="mb-1">
+          {hasFile ? (
+            <div className="flex flex-col gap-1">
+              {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+              <audio
+                controls
+                preload="metadata"
+                src={`/api/voice/${msg.id}`}
+                className="h-9 w-56 max-w-full"
+              />
+              <span className={`text-[11px] ${isOwn ? "text-purple-200" : "text-gray-400"}`}>
+                🎤 Голосовое · {formatVoiceDuration(msg.durationSeconds)}
+              </span>
+            </div>
+          ) : (
+            <div className="bg-dark-600 rounded-lg p-3 flex items-center gap-3">
+              <span className="text-xl">🎤</span>
+              <div>
+                <div className="text-sm font-medium">Голосовое сообщение</div>
+                <div className="text-xs text-gray-500">Хранилище файлов недоступно</div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
 
     if (msg.messageType === "image") {
       return (
@@ -345,49 +371,14 @@ export default function ChatWindow({
   const [receipts, setReceipts] = useState<ReceiptMap>({});
   const messageElsRef = useRef<Map<number | string, HTMLElement>>(new Map());
   const readObserverRef = useRef<IntersectionObserver | null>(null);
-  const [banUntil, setBanUntil] = useState<string | null>(currentUser.bannedUntil ?? null);
-  const [banReason, setBanReason] = useState<string | null>(currentUser.banReason ?? null);
-  const [banNow, setBanNow] = useState(() => Date.now());
-  const banExpiresAt = banUntil ? Date.parse(banUntil) : Number.NaN;
-  // The timed ban is a moderation tool for the open general chat only; DMs
-  // and private groups are never affected by it.
-  const isPublicBanActive = chat.isGeneralChat && Number.isFinite(banExpiresAt) && banExpiresAt > banNow;
-
-  useEffect(() => {
-    if (!chat.isGeneralChat) return;
-    let cancelled = false;
-    const refreshBan = async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const response = await fetch("/api/auth/me", { cache: "no-store" });
-        const data = await response.json();
-        if (!cancelled && response.ok && data.user) {
-          setBanUntil(typeof data.user.bannedUntil === "string" ? data.user.bannedUntil : null);
-          setBanReason(typeof data.user.banReason === "string" ? data.user.banReason : null);
-          setBanNow(Date.now());
-        }
-      } catch {
-        // The server enforces bans even if this UI refresh is temporarily unavailable.
-      }
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void refreshBan();
-    };
-    void refreshBan();
-    const interval = window.setInterval(() => void refreshBan(), 5_000);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [chat.isGeneralChat]);
-
-  useEffect(() => {
-    if (!banUntil) return;
-    const interval = window.setInterval(() => setBanNow(Date.now()), 1_000);
-    return () => window.clearInterval(interval);
-  }, [banUntil]);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recorderChunksRef = useRef<Blob[]>([]);
+  const recorderStreamRef = useRef<MediaStream | null>(null);
+  const recorderStartedAtRef = useRef(0);
+  const recorderDiscardRef = useRef(false);
+  const recorderTimerRef = useRef<number | null>(null);
 
   const isNearBottom = useCallback(() => {
     const el = messagesContainerRef.current;
@@ -647,10 +638,6 @@ export default function ChatWindow({
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMessage.trim() || sending) return;
-    if (isPublicBanActive) {
-      setSendError("Отправка в общий чат заблокирована на время действия бана.");
-      return;
-    }
 
     const msgText = newMessage.trim();
     setSendError("");
@@ -685,11 +672,6 @@ export default function ChatWindow({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (isPublicBanActive) {
-      setSendError("Загрузка файлов в общий чат заблокирована на время действия бана.");
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
 
     setSendError("");
     setUploading(true);
@@ -718,19 +700,147 @@ export default function ChatWindow({
     }
   };
 
+  const stopRecorderTracks = useCallback(() => {
+    if (recorderTimerRef.current !== null) {
+      window.clearInterval(recorderTimerRef.current);
+      recorderTimerRef.current = null;
+    }
+    recorderStreamRef.current?.getTracks().forEach((track) => track.stop());
+    recorderStreamRef.current = null;
+  }, []);
+
+  const uploadVoice = useCallback(async (blob: Blob, durationSeconds: number) => {
+    const extension = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+    const file = new File([blob], `voice-${Date.now()}.${extension}`, {
+      type: blob.type || "audio/webm",
+    });
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("chatId", String(chat.id));
+    formData.append("kind", "voice");
+    formData.append("duration", String(durationSeconds));
+    if (typeof replyingTo?.id === "number") {
+      formData.append("replyToMessageId", String(replyingTo.id));
+    }
+
+    const response = await fetch("/api/upload", { method: "POST", body: formData });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(typeof result?.error === "string" ? result.error : "Не удалось отправить голосовое");
+    }
+
+    await loadMessages();
+    setReplyingTo(null);
+    onMessageSent();
+    scrollToBottom("smooth");
+  }, [chat.id, loadMessages, onMessageSent, replyingTo, scrollToBottom]);
+
+  const finishRecording = useCallback(async () => {
+    const discard = recorderDiscardRef.current;
+    const chunks = recorderChunksRef.current;
+    const duration = Math.max(1, Math.round((Date.now() - recorderStartedAtRef.current) / 1000));
+
+    stopRecorderTracks();
+    recorderRef.current = null;
+    recorderChunksRef.current = [];
+    recorderDiscardRef.current = false;
+    setRecording(false);
+    setRecordSeconds(0);
+
+    if (discard || chunks.length === 0) return;
+    const type = chunks[0]?.type || "audio/webm";
+    const blob = new Blob(chunks, { type });
+    if (blob.size === 0) return;
+
+    setSendError("");
+    setUploading(true);
+    try {
+      await uploadVoice(blob, Math.min(duration, MAX_VOICE_SECONDS));
+    } catch (err) {
+      console.error("Failed to send voice message", err);
+      setSendError(err instanceof Error ? err.message : "Не удалось отправить голосовое");
+    } finally {
+      setUploading(false);
+    }
+  }, [stopRecorderTracks, uploadVoice]);
+
+  const startRecording = useCallback(async () => {
+    if (recording || uploading) return;
+    if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setSendError("Этот браузер не поддерживает запись голоса");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+
+      const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+      const mimeType = candidates.find((candidate) =>
+        typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(candidate));
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      recorderChunksRef.current = [];
+      recorderDiscardRef.current = false;
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) recorderChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => { void finishRecording(); };
+      recorder.start(500);
+
+      recorderStreamRef.current = stream;
+      recorderRef.current = recorder;
+      recorderStartedAtRef.current = Date.now();
+      setRecording(true);
+      setRecordSeconds(0);
+      setSendError("");
+
+      recorderTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.min(
+          MAX_VOICE_SECONDS,
+          Math.round((Date.now() - recorderStartedAtRef.current) / 1000),
+        );
+        setRecordSeconds(elapsed);
+        if (elapsed >= MAX_VOICE_SECONDS && recorder.state === "recording") {
+          recorderDiscardRef.current = false;
+          recorder.stop();
+        }
+      }, 250);
+    } catch (err) {
+      console.error("Failed to start recording", err);
+      stopRecorderTracks();
+      setSendError("Не удалось получить доступ к микрофону");
+    }
+  }, [finishRecording, recording, stopRecorderTracks, uploading]);
+
+  const stopRecording = useCallback((discard = false) => {
+    recorderDiscardRef.current = discard;
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    else void finishRecording();
+  }, [finishRecording]);
+
+  // Leaving the chat (or the page) must not keep the microphone open.
+  useEffect(() => () => {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorderDiscardRef.current = true;
+      recorder.stop();
+    }
+    stopRecorderTracks();
+  }, [stopRecorderTracks]);
+
   const otherMember = chat.isGroup ? undefined : chat.members.find((m) => m.id !== currentUser.id);
   const canManageMembers = chat.isGroup
     && (chat.createdBy === currentUser.id || currentUser.role === "admin");
   // Deleting a chat is the creator's (or an admin's) decision and it wipes the
-  // conversation for everybody; the general chat is protected on the server.
-  const canDeleteChat = !chat.isGeneralChat
-    && (chat.createdBy === currentUser.id || currentUser.role === "admin");
-  // Group appearance (name + avatar) belongs to the creator; public chats
-  // stay admin-only even though the auto-created one technically has a
-  // first-user creator. Mirrors the server-side rules in lib/chat-manage.ts.
+  // conversation for everybody.
+  const canDeleteChat = chat.createdBy === currentUser.id || currentUser.role === "admin";
+  // Group appearance (name + avatar) belongs to the creator; admins can edit
+  // any group. Mirrors the server-side rules in lib/chat-manage.ts.
   const canManageGroup = chat.isGroup
-    && (chat.createdBy === currentUser.id || currentUser.role === "admin")
-    && (!chat.isGeneralChat || currentUser.role === "admin");
+    && (chat.createdBy === currentUser.id || currentUser.role === "admin");
 
   const handleDeleteMessage = useCallback(async (message: ChatMessage) => {
     if (deletingMessageId !== null || typeof message.id !== "number") return;
@@ -987,7 +1097,7 @@ export default function ChatWindow({
             <div className="text-4xl mb-3">💬</div>
             <p className="text-gray-500 text-sm">Начните разговор!</p>
             <p className="text-gray-600 text-xs mt-1">
-              {chat.isGeneralChat ? "Общий чат доступен всем участникам" : "Сообщения и файлы видят только участники чата"}
+              Сообщения, голосовые и файлы видят только участники чата
             </p>
           </div>
         ) : (
@@ -1013,15 +1123,6 @@ export default function ChatWindow({
 
       {/* Input */}
       <div className="sticky bottom-0 z-20 shrink-0 border-t border-dark-600 bg-dark-800/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        {isPublicBanActive && (
-          <div role="alert" className="mb-3 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs leading-relaxed text-red-200">
-            <div className="font-semibold">Отправка сообщений и файлов в общий чат временно заблокирована.</div>
-            <div className="mt-1">
-              Осталось: {formatBanRemaining(banExpiresAt - banNow)} · доступ восстановится {new Date(banExpiresAt).toLocaleString("ru-RU")}.
-            </div>
-            {banReason && <div className="mt-1">Причина: {banReason}</div>}
-          </div>
-        )}
         {replyingTo && (
           <div className="mb-2 flex items-center gap-3 rounded-xl border border-sky-400/20 bg-sky-400/5 px-3 py-2">
             <div className="min-w-0 flex-1 border-l-2 border-sky-400 pl-2">
@@ -1046,6 +1147,33 @@ export default function ChatWindow({
             {sendError}
           </div>
         )}
+        {recording ? (
+          <div className="flex items-center gap-3 rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5">
+            <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-red-500" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-red-200">
+                Идёт запись · {formatVoiceDuration(recordSeconds)}
+              </div>
+              <div className="text-[11px] text-gray-500">
+                Максимум {formatVoiceDuration(MAX_VOICE_SECONDS)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => stopRecording(true)}
+              className="rounded-xl px-3 py-2 text-xs font-medium text-gray-300 transition hover:bg-dark-600 hover:text-white"
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              onClick={() => stopRecording(false)}
+              className="rounded-xl bg-purple-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-purple-600"
+            >
+              Отправить
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handleSend} className="flex items-center gap-2">
           <input
             type="file"
@@ -1060,7 +1188,7 @@ export default function ChatWindow({
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
             className="p-2.5 text-gray-400 hover:text-purple-400 rounded-xl hover:bg-dark-700 transition-colors disabled:opacity-50"
-            title={isPublicBanActive ? "Загрузка заблокирована на время бана" : "Прикрепить файл"}
+            title="Прикрепить файл"
           >
             {uploading ? (
               <div className="w-5 h-5 border-2 border-purple-400 border-t-transparent rounded-full animate-spin" />
@@ -1078,20 +1206,39 @@ export default function ChatWindow({
             onChange={(e) => setNewMessage(e.target.value)}
             disabled={sending}
             className="flex-1 px-4 py-2.5 bg-dark-700 border border-dark-500 rounded-xl text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors disabled:opacity-50"
-            placeholder={isPublicBanActive ? "Отправка заблокирована до окончания бана" : "Введите сообщение..."}
+            placeholder="Введите сообщение..."
             autoComplete="off"
           />
 
-          <button
-            type="submit"
-            disabled={!newMessage.trim() || sending}
-            className="p-2.5 bg-purple-500 hover:bg-purple-600 disabled:opacity-30 disabled:hover:bg-purple-500 text-white rounded-xl transition-colors"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-            </svg>
-          </button>
+          {newMessage.trim() ? (
+            <button
+              type="submit"
+              disabled={!newMessage.trim() || sending}
+              className="p-2.5 bg-purple-500 hover:bg-purple-600 disabled:opacity-30 disabled:hover:bg-purple-500 text-white rounded-xl transition-colors"
+              title="Отправить сообщение"
+              aria-label="Отправить сообщение"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void startRecording()}
+              disabled={uploading || sending}
+              className="p-2.5 text-gray-400 hover:text-red-400 rounded-xl hover:bg-dark-700 transition-colors disabled:opacity-50"
+              title="Записать голосовое сообщение"
+              aria-label="Записать голосовое сообщение"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.5a5.5 5.5 0 005.5-5.5V7a5.5 5.5 0 10-11 0v6a5.5 5.5 0 005.5 5.5z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4.5 11.5v1a7.5 7.5 0 0015 0v-1M12 20v2.5" />
+              </svg>
+            </button>
+          )}
         </form>
+        )}
       </div>
       {showAddMembers && (
         <AddGroupMembersModal
