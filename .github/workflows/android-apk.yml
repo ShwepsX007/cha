@@ -40,22 +40,31 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
+          # bubblewrap's generated project compiles against API 36
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
       - name: Install Bubblewrap
         run: npm install -g @bubblewrap/cli
 
-      - name: Point Bubblewrap at the preinstalled JDK and Android SDK
+      - name: Configure Bubblewrap (JDK + Android SDK)
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           echo "JAVA_HOME=$JAVA_HOME"
           echo "ANDROID SDK=$SDK"
-          if [ -z "$SDK" ]; then
-            echo "::error::Android SDK path is empty — setup-android did not export ANDROID_SDK_ROOT/ANDROID_HOME."
+          if [ -z "$SDK" ] || [ -z "${JAVA_HOME:-}" ]; then
+            echo "::error::JAVA_HOME or the Android SDK path is empty."
             exit 1
           fi
-          bubblewrap updateConfig --jdkPath "$JAVA_HOME" --androidSdkPath "$SDK"
+          # Bubblewrap only accepts an SDK folder that contains "tools" or "bin";
+          # the GitHub runner ships cmdline-tools/latest/bin instead.
+          if [ ! -d "$SDK/tools" ] && [ ! -d "$SDK/bin" ]; then
+            ln -s "$SDK/cmdline-tools/latest/bin" "$SDK/bin"
+          fi
+          # Pre-seed the config: without it Bubblewrap asks (and hangs) in CI.
+          mkdir -p "$HOME/.bubblewrap"
+          printf '{"jdkPath":"%s","androidSdkPath":"%s"}' "$JAVA_HOME" "$SDK" > "$HOME/.bubblewrap/config.json"
+          cat "$HOME/.bubblewrap/config.json"
           bubblewrap doctor || echo "::warning::bubblewrap doctor reported an issue; continuing."
 
       - name: Restore or generate the signing key
@@ -87,8 +96,11 @@ jobs:
         run: |
           set -euo pipefail
           # `update` generates the Gradle project from twa-manifest.json; it is
-          # idempotent and non-interactive once updateConfig has run.
+          # idempotent and non-interactive once the config file exists.
           bubblewrap update --skipVersionUpgrade
+          # The generated template still points at the retired jcenter()
+          # repository; mavenCentral() serves the same artifacts.
+          sed -i 's/jcenter()/mavenCentral()/g' build.gradle app/build.gradle 2>/dev/null || true
           # --skipPwaValidation: the runner cannot reliably reach the site.
           bubblewrap build --skipPwaValidation
 
